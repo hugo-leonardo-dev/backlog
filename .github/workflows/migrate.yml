@@ -17,8 +17,10 @@ on:
       - "prisma/**"
 
 # Nunca rodar duas migrations ao mesmo tempo.
+# O ref no group evita que um run preso em `queued` blockeie os demais
+# (runs enfileirados reservam o slot mesmo sem runner atribuído).
 concurrency:
-  group: db-migrate
+  group: db-migrate-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

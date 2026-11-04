@@ -96,6 +96,10 @@ model Game {
   discountPercent Int      @default(0)
 
   status          String   @default("BACKLOG") // BACKLOG | PLAYING | COMPLETED
+
+  // Posição canônica dentro da coluna (0..n-1 por groupId + status).
+  // Regras de move/reindex em src/lib/positions.ts; backfill em
+  // prisma/migrations/20261104120000_position_invariant.
   position        Int      @default(0)
 
   // Reviews (buscado da Steam)
