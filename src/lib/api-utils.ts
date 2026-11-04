@@ -129,6 +129,19 @@ function getPrismaErrorInfo(error: any): { code: ApiErrorCode; message: string }
   return null;
 }
 
+/**
+ * Verifica o código de um erro Prisma sem recorrer a `any`.
+ * Funciona tanto para `PrismaClientKnownRequestError` quanto para o erro
+ * embrulhado pelo driver adapter (que também expõe `code`).
+ */
+export function hasPrismaErrorCode(error: unknown, code: string): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { code?: unknown }).code === code
+  );
+}
+
 function getClientMessage(error: unknown): string {
   // AuthError
   if (error instanceof AuthError) {

@@ -1,10 +1,13 @@
 # ============================================================================
 # deploy.yml — GameNexus GitHub Actions
 # ============================================================================
-# Deploy automático ao fazer push na branch main.
+# Caminho OPCIONAL de deploy self-hosted (Oracle Cloud).
+#
+# O caminho principal do projeto é a integração Git da Vercel (push na main).
+# Este workflow existe como alternativa e só roda na branch `production`.
 #
 # Fluxo:
-#   Push na main → GitHub Actions → SSH Oracle VM → git pull
+#   Push na production → GitHub Actions → SSH Oracle VM → git pull
 #     → docker compose build → docker compose up -d
 #     → healthcheck → Slack notify (opcional)
 #
@@ -46,7 +49,6 @@ on:
   push:
     branches: [production]  # ⚠️ Desativado: mude para [main] quando quiser ativar
   workflow_dispatch:
-    branches: [production]
 
 jobs:
   deploy:
@@ -126,10 +128,10 @@ jobs:
             # ─── 1. Git Pull ───────────────────────────────────────────
             echo ""
             echo "  📥 Atualizando código..."
-            git fetch origin main
+            git fetch origin production
             OLD_COMMIT=$(git rev-parse HEAD)
-            git checkout main
-            git pull origin main
+            git checkout production
+            git pull origin production
             NEW_COMMIT=$(git rev-parse HEAD)
             COMMIT_COUNT=$(git rev-list --count "${OLD_COMMIT}..${NEW_COMMIT}" 2>/dev/null || echo "0")
             echo "  ✅ Código atualizado (${COMMIT_COUNT} novo(s) commit(s))"
@@ -195,7 +197,25 @@ jobs:
           echo ""
           echo "✅ Deploy concluído com sucesso!"
 
-      # ─── Step 4: Notificação (opcional) ─────────────────────────────
+      # ─── Step 4: Healthcheck pós-deploy ─────────────────────────────
+      # Aguarda 60s e verifica novamente para garantir estabilidade.
+      - name: Post-deploy verification
+        run: |
+          echo "🕐 Aguardando 60s para estabilização..."
+          sleep 60
+
+          echo "❤️ Verificando healthcheck remoto..."
+          ssh -p ${SSH_PORT} -o StrictHostKeyChecking=accept-new \
+            ${SSH_USER}@${SSH_HOST} \
+            "curl -sf http://localhost:3000/api/health" || {
+            echo "::warning::Healthcheck pós-deploy falhou"
+            echo "::warning::Verifique manualmente: ssh ${SSH_USER}@${SSH_HOST} 'docker compose logs app --tail=50'"
+            exit 1
+          }
+
+          echo "✅ Aplicação funcionando 1 minuto após deploy!"
+
+      # ─── Step 5: Notificação (opcional) ─────────────────────────────
       # Descomente o webhook que quiser usar e configure a secret.
       #
       # Teams:
@@ -225,22 +245,3 @@ jobs:
       #     uses: Ilshidur/action-discord@master
       #     env:
       #       DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
-
-  # ─── Healthcheck pós-deploy ───────────────────────────────────────────
-  # Aguarda 60s e verifica novamente para garantir estabilidade.
-  # Usa o mesmo SSH configurado no job deploy (mesmo runner).
-  - name: Post-deploy verification
-    run: |
-      echo "🕐 Aguardando 60s para estabilização..."
-      sleep 60
-
-      echo "❤️ Verificando healthcheck remoto..."
-      ssh -p ${SSH_PORT} -o StrictHostKeyChecking=accept-new \
-        ${SSH_USER}@${SSH_HOST} \
-        "curl -sf http://localhost:3000/api/health" || {
-        echo "::warning::Healthcheck pós-deploy falhou"
-        echo "::warning::Verifique manualmente: ssh ${SSH_USER}@${SSH_HOST} 'docker compose logs app --tail=50'"
-        exit 1
-      }
-
-      echo "✅ Aplicação funcionando 1 minuto após deploy!"

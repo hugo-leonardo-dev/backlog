@@ -1,5 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import { requireAuth, requireMembership, apiSuccess, apiError, handleApiError } from "@/lib/api-utils";
+import {
+  applyPositions,
+  getColumnIds,
+  lockGroup,
+} from "@/lib/position-repository";
 
 interface RouteParams {
   params: Promise<{ gameId: string }>;
@@ -14,7 +19,7 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
     // Busca o jogo para verificar o grupo
     const game = await prisma.game.findUnique({
       where: { id: gameId },
-      select: { id: true, groupId: true, status: true, position: true },
+      select: { id: true, groupId: true },
     });
 
     if (!game) {
@@ -24,20 +29,35 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
     // Verifica se o usuário é membro do grupo
     await requireMembership(userId, game.groupId);
 
-    // Remove o jogo e reordena as posições restantes na coluna
-    await prisma.$transaction(async (tx) => {
-      await tx.game.delete({ where: { id: gameId } });
+    // Remove o jogo e reindexa a coluna afetada sem lacunas.
+    const result = await prisma.$transaction(async (tx) => {
+      await lockGroup(tx, game.groupId);
 
-      // Reordena os jogos que estavam depois na mesma coluna
-      await tx.game.updateMany({
-        where: {
-          groupId: game.groupId,
-          status: game.status,
-          position: { gt: game.position },
-        },
-        data: { position: { decrement: 1 } },
+      // Relê o status após o lock: um move concorrente pode ter trocado a
+      // coluna entre a leitura inicial e a transação.
+      const current = await tx.game.findUnique({
+        where: { id: gameId },
+        select: { status: true },
       });
+
+      if (!current) return { found: false };
+
+      const remainingIds = await getColumnIds(
+        tx,
+        game.groupId,
+        current.status,
+        gameId
+      );
+
+      await tx.game.delete({ where: { id: gameId } });
+      await applyPositions(tx, remainingIds);
+
+      return { found: true };
     });
+
+    if (!result.found) {
+      return apiError("Jogo não encontrado", "NOT_FOUND");
+    }
 
     return apiSuccess({ success: true });
   } catch (error) {

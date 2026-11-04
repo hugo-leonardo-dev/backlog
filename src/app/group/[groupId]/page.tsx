@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { notFound, redirect } from "next/navigation";
+import { Prisma } from "@prisma/client";
 import { getUserLibraryMeta } from "@/lib/steam-library";
 import { KanbanBoard } from "@/components/game/KanbanBoard";
 import { AddGameForm } from "@/components/group/AddGameForm";
@@ -25,20 +26,38 @@ export async function generateMetadata({ params }: GroupPageProps): Promise<Meta
   };
 }
 
-function getGameOrderBy(sort: string): Record<string, unknown> {
+// `position` é a ordem canônica; `id` garante desempate estável mesmo se
+// houver posições duplicadas por dados antigos.
+const POSITION_ORDER: Prisma.GameOrderByWithRelationInput[] = [
+  { position: "asc" },
+  { id: "asc" },
+];
+
+function getGameOrderBy(
+  sort: string
+): Prisma.GameOrderByWithRelationInput[] {
   switch (sort) {
     case "review_desc":
-      return { reviewScore: { sort: "desc", nulls: "last" as const } };
+      return [
+        { reviewScore: { sort: "desc", nulls: "last" } },
+        { id: "asc" },
+      ];
     case "review_asc":
-      return { reviewScore: { sort: "asc", nulls: "last" as const } };
+      return [
+        { reviewScore: { sort: "asc", nulls: "last" } },
+        { id: "asc" },
+      ];
     case "name_asc":
-      return { title: "asc" };
+      return [{ title: "asc" }, { id: "asc" }];
     case "name_desc":
-      return { title: "desc" };
+      return [{ title: "desc" }, { id: "asc" }];
     case "price_asc":
-      return { currentPrice: { sort: "asc", nulls: "last" as const } };
+      return [
+        { currentPrice: { sort: "asc", nulls: "last" } },
+        { id: "asc" },
+      ];
     default:
-      return { position: "asc" };
+      return POSITION_ORDER;
   }
 }
 
@@ -50,7 +69,7 @@ export default async function GroupPage({ params, searchParams }: GroupPageProps
     redirect("/login");
   }
 
-  const sortParam = (await searchParams).sort ?? "position";
+  const sortParam = (await searchParams).sort || "position";
 
   // Busca o grupo + verifica membership em uma query só com includes otimizados
   const group = await prisma.group.findUnique({

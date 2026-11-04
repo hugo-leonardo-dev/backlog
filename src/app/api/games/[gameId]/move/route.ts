@@ -1,7 +1,18 @@
-import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { requireAuth, apiSuccess, apiError, handleApiError } from "@/lib/api-utils";
-import { VALID_STATUSES } from "@/lib/types";
+import { requireAuth, requireMembership, apiSuccess, apiError, handleApiError } from "@/lib/api-utils";
+import {
+  applyPositions,
+  getColumnIds,
+  lockGroup,
+} from "@/lib/position-repository";
+import { clampPosition, insertAt } from "@/lib/positions";
+import { VALID_STATUSES, type GameStatus } from "@/lib/types";
+
+interface MoveBody {
+  status?: unknown;
+  position?: unknown;
+  groupId?: unknown;
+}
 
 export async function PATCH(
   request: Request,
@@ -12,98 +23,104 @@ export async function PATCH(
     userId = await requireAuth();
     const { gameId } = await params;
 
-    const body = await request.json();
-    const { status, position, groupId } = body;
-
-    if (!status || typeof position !== "number" || !groupId) {
-      return apiError("Dados inválidos. status, position e groupId são obrigatórios.", "VALIDATION_ERROR");
+    const rawBody: unknown = await request.json();
+    if (typeof rawBody !== "object" || rawBody === null) {
+      return apiError("Payload inválido.", "VALIDATION_ERROR");
     }
 
-    if (!VALID_STATUSES.includes(status)) {
-      return apiError("Status inválido. Use: BACKLOG, PLAYING, PAUSED, COMPLETED ou DROPPED.", "VALIDATION_ERROR");
+    const { status, position, groupId } = rawBody as MoveBody;
+
+    if (typeof status !== "string" || !VALID_STATUSES.includes(status as GameStatus)) {
+      return apiError(
+        "Status inválido. Use: BACKLOG, PLAYING, PAUSED, COMPLETED ou DROPPED.",
+        "VALIDATION_ERROR"
+      );
     }
 
-    if (typeof position !== "number" || position < 0) {
-      return apiError("Position deve ser um número não negativo.", "VALIDATION_ERROR");
+    if (
+      typeof position !== "number" ||
+      !Number.isInteger(position) ||
+      position < 0
+    ) {
+      return apiError("Position deve ser um inteiro não negativo.", "VALIDATION_ERROR");
     }
 
-    // Verifica se o usuário é membro do grupo
-    const membership = await prisma.groupMember.findUnique({
-      where: {
-        userId_groupId: {
-          userId,
-          groupId,
-        },
-      },
-    });
-
-    if (!membership) {
-      return apiError("Acesso negado. Você não é membro deste grupo.", "FORBIDDEN");
+    if (groupId !== undefined && typeof groupId !== "string") {
+      return apiError("groupId inválido.", "VALIDATION_ERROR");
     }
 
-    // Busca o jogo
-    const game = await prisma.game.findFirst({
-      where: { id: gameId, groupId },
+    const game = await prisma.game.findUnique({
+      where: { id: gameId },
+      select: { id: true, groupId: true },
     });
 
     if (!game) {
       return apiError("Jogo não encontrado.", "NOT_FOUND");
     }
 
-    // Usa transação para evitar race conditions
-    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      if (game.status !== status) {
-        // Mudou de coluna: remove da posição antiga
-        await tx.game.updateMany({
-          where: {
-            groupId,
-            status: game.status,
-            position: { gt: game.position },
-          },
-          data: { position: { decrement: 1 } },
-        });
+    // O grupo é derivado do jogo. O body só é aceito se concordar — evita que
+    // um membro de um grupo mova jogos de outro passando outro groupId.
+    if (groupId !== undefined && groupId !== game.groupId) {
+      return apiError(
+        "groupId não corresponde ao grupo do jogo.",
+        "VALIDATION_ERROR"
+      );
+    }
 
-        // Abre espaço na nova coluna
-        await tx.game.updateMany({
-          where: {
-            groupId,
-            status,
-            position: { gte: position },
-          },
-          data: { position: { increment: 1 } },
+    await requireMembership(userId, game.groupId);
+
+    const result = await prisma.$transaction(async (tx) => {
+      // Serializa moves do mesmo grupo: sem o lock, dois moves concorrentes
+      // leem a mesma coluna e gravam posições duplicadas.
+      await lockGroup(tx, game.groupId);
+
+      // Relê o status DEPOIS do lock. Outra requisição pode ter movido o jogo
+      // entre a leitura inicial e a aquisição do lock.
+      const current = await tx.game.findUnique({
+        where: { id: gameId },
+        select: { status: true },
+      });
+
+      if (!current) return { found: false };
+
+      const isChangingColumn = current.status !== status;
+
+      // Ordem canônica de destino, já sem o jogo movido.
+      const targetIds = await getColumnIds(tx, game.groupId, status, gameId);
+
+      // `position` é o índice de inserção na lista sem o próprio jogo.
+      const targetOrder = insertAt(
+        targetIds,
+        gameId,
+        clampPosition(position, targetIds.length)
+      );
+
+      const sourceIds = isChangingColumn
+        ? await getColumnIds(tx, game.groupId, current.status, gameId)
+        : [];
+
+      if (isChangingColumn) {
+        await tx.game.update({
+          where: { id: gameId },
+          data: { status },
         });
-      } else {
-        // Mesma coluna: reordenação
-        if (position > game.position) {
-          await tx.game.updateMany({
-            where: {
-              groupId,
-              status,
-              position: { gt: game.position, lte: position },
-            },
-            data: { position: { decrement: 1 } },
-          });
-        } else if (position < game.position) {
-          await tx.game.updateMany({
-            where: {
-              groupId,
-              status,
-              position: { gte: position, lt: game.position },
-            },
-            data: { position: { increment: 1 } },
-          });
-        }
       }
 
-      // Atualiza o jogo
-      await tx.game.update({
-        where: { id: gameId },
-        data: { status, position },
-      });
+      // Reindexa destino e, quando houve troca de coluna, a origem.
+      await applyPositions(tx, targetOrder);
+      if (isChangingColumn) {
+        await applyPositions(tx, sourceIds);
+      }
+
+      return { found: true };
     });
 
+    if (!result.found) {
+      return apiError("Jogo não encontrado.", "NOT_FOUND");
+    }
+
     return apiSuccess({ ok: true });
-  } catch (error: any) {
+  } catch (error) {
     return handleApiError(error, "api/games/[gameId]/move PATCH", userId);
   }
 }

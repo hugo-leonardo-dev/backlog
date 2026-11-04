@@ -22,6 +22,7 @@ import { useMoveGame } from "@/hooks/useMoveGame";
 import { useSteamLibrary } from "@/hooks/useSteamLibrary";
 import { SortableGameCard } from "./SortableGameCard";
 import { GameCard } from "./GameCard";
+import { applyMoveToGames, nextPositionInColumn } from "@/lib/positions";
 import {
   KANBAN_COLUMNS,
   type GameCardData,
@@ -168,6 +169,11 @@ export function KanbanBoard({
 
   const ownedSet = useMemo(() => new Set(ownedAppIds), [ownedAppIds]);
 
+  // Só no sort por posição o arrasto reordena de fato. Nos demais sorts a
+  // ordem visual é definida pelo campo escolhido; arrastar apenas muda a coluna
+  // e anexa o jogo ao fim.
+  const isPositionSort = currentSort === "position";
+
   // Estado local para optimistic updates: inicia com os games do servidor
   const [localGames, setLocalGames] = useState<GameCardData[]>(games);
   const prevGamesRef = useRef<GameCardData[]>(games);
@@ -269,27 +275,36 @@ export function KanbanBoard({
 
       if (overData?.type === "column") {
         targetStatus = overData.status;
-        targetPosition = 0;
+        // "Soltar na coluna" sempre anexa ao fim. Em coluna realmente vazia
+        // nextPositionInColumn retorna 0; em coluna apenas filtrada, evita
+        // inserir no topo da ordem real.
+        targetPosition = nextPositionInColumn(localGames, targetStatus);
       } else {
         const overGame = overData?.game as GameCardData | undefined;
         if (!overGame) return;
         targetStatus = overGame.status;
-        targetPosition = overGame.position;
+        targetPosition = isPositionSort
+          ? overGame.position
+          : nextPositionInColumn(localGames, targetStatus);
       }
 
-      if (game.status === targetStatus && game.position === targetPosition) {
-        return;
-      }
+      // Com sort alternativo, reordenar dentro da mesma coluna não tem efeito
+      // visual — nem o cliente nem o servidor devem mudar a ordem.
+      if (game.status === targetStatus && !isPositionSort) return;
+      if (game.status === targetStatus && game.position === targetPosition) return;
 
       // Snapshot para rollback
       const snapshot = [...localGames];
 
-      // Aplica optimistic update imediatamente
+      // Aplica optimistic update reindexando origem e destino (mesma regra do
+      // servidor, compartilhada em @/lib/positions).
       setLocalGames((prev) =>
-        prev.map((g) =>
-          g.id === game.id
-            ? { ...g, status: targetStatus, position: targetPosition }
-            : g,
+        applyMoveToGames(
+          prev,
+          game.id,
+          targetStatus,
+          targetPosition,
+          isPositionSort,
         ),
       );
 
@@ -306,7 +321,7 @@ export function KanbanBoard({
         },
       );
     },
-    [groupId, localGames, moveGame],
+    [groupId, localGames, moveGame, isPositionSort],
   );
 
   // Auto-scroll durante drag
@@ -324,20 +339,19 @@ export function KanbanBoard({
       setMovingId(gameId);
 
       // Posição: final da lista da coluna destino
-      const targetColumnGames = localGames.filter(
-        (g) => g.status === newStatus,
-      );
-      const targetPosition = targetColumnGames.length;
+      const targetPosition = nextPositionInColumn(localGames, newStatus);
 
       // Snapshot para rollback
       const snapshot = [...localGames];
 
-      // Aplica optimistic update
+      // Aplica optimistic update com a mesma regra do arrasto
       setLocalGames((prev) =>
-        prev.map((g) =>
-          g.id === gameId
-            ? { ...g, status: newStatus, position: targetPosition }
-            : g,
+        applyMoveToGames(
+          prev,
+          gameId,
+          newStatus,
+          targetPosition,
+          isPositionSort,
         ),
       );
 
@@ -353,7 +367,7 @@ export function KanbanBoard({
         },
       ).finally(() => setMovingId(null));
     },
-    [localGames, groupId, moveGame],
+    [localGames, groupId, moveGame, isPositionSort],
   );
 
   // ─── Render ───────────────────────────────────────────────────
@@ -527,7 +541,7 @@ export function KanbanBoard({
               <div className="flex flex-1 flex-col gap-2 p-3 lg:p-4">
                 <div className="flex-1 space-y-2.5 overflow-y-auto max-h-[60vh] lg:max-h-[calc(100vh-400px)] scrollbar-thin pr-1.5">
                   {hasFilter && column.games.length === 0 && (
-                    <div className="flex flex-col items-center justify-center py-8 text-center">
+                    <div className="flex flex-col items-center justify-center py-4 text-center">
                       <div className="mb-2 flex h-8 w-8 items-center justify-center border border-retro-border/30 bg-retro-surface/50">
                         <svg
                           className="h-4 w-4 text-retro-text-dim/40"
@@ -545,12 +559,13 @@ export function KanbanBoard({
                       </div>
                       <p className="font-pixel text-[7px] text-retro-text-dim/60">
                         {searchQuery.trim()
-                          ? `NENHUM RESULTADO PARA &ldquo;${searchQuery}&rdquo;`
+                          ? `NENHUM RESULTADO PARA “${searchQuery}”`
                           : "NENHUM JOGO NESTE FILTRO"}
                       </p>
                     </div>
                   )}
-                  {!hasFilter && column.games.length === 0 && (
+                  {/* A coluna vazia (ou só filtrada) continua aceitando drop. */}
+                  {column.games.length === 0 && (
                     <EmptyColumnDropZone status={column.key} />
                   )}
                   {column.games.length > 0 && (

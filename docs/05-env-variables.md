@@ -39,6 +39,7 @@
 | 14 | `STEAM_API_KEY` | ⚠️ (login Steam) | ✅ Sim | `steam-profile.ts` | Chave Steam Web API (perfil público, backend apenas) |
 | 15 | `STEAM_OPENID_REALM` | ❌ Opcional | ❌ Não | `steam-auth.ts` | Realm OpenID enviado à Steam (padrão: NEXTAUTH_URL) |
 | 16 | `STEAM_OPENID_RETURN_URL` | ❌ Opcional | ❌ Não | `steam-auth.ts` | URL de retorno OpenID (padrão: {NEXTAUTH_URL}/api/auth/steam/callback) |
+| 17 | `DIRECT_URL` | ⚠️ (migrations) | ✅ Sim | `prisma.config.ts` | Conexão direta (5432) usada só pelo CLI. Fallback para `DATABASE_URL` |
 
 ### 1.2 Classificação por Categoria
 
@@ -129,6 +130,15 @@ if (!connectionString) throw new Error("DATABASE_URL é obrigatória");
 | `NODE_ENV` | `development` | `production` | `.env` |
 | `DOCKER_BUILD` | não definido | `true` | `.env` |
 | `CRON_SECRET` | Valor local | **Gerar novo** | `.env` |
+
+### 3.1 Alvo Vercel
+
+O build da Vercel **não** aplica migrations (`prisma generate && next build`).
+O processo completo está em `docs/10-vercel-release.md`.
+
+- `DIRECT_URL` deve existir na Vercel (CLI/generate) e nos secrets do GitHub
+  usados por `.github/workflows/migrate.yml`.
+- `DATABASE_URL` continua sendo a única variável lida em runtime.
 
 ---
 

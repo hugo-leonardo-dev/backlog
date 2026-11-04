@@ -1,16 +1,25 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { extractSteamAppId, fetchSteamGameData } from "@/lib/steam";
-import { requireAuth, requireMembership, apiError, apiSuccess, handleApiError, type ApiErrorCode } from "@/lib/api-utils";
+import { requireAuth, requireMembership, apiError, apiSuccess, handleApiError, hasPrismaErrorCode } from "@/lib/api-utils";
 import { checkRateLimit, getRateLimitKey } from "@/lib/rate-limit";
+import { getNextPosition, lockGroup } from "@/lib/position-repository";
 
 export async function POST(request: Request) {
   let userId: string | undefined;
   try {
     userId = await requireAuth();
+    const currentUserId = userId;
 
-    const body = await request.json();
-    const { steamUrl, groupId } = body;
+    const rawBody: unknown = await request.json();
+    if (typeof rawBody !== "object" || rawBody === null) {
+      return apiError("Payload inválido.", "VALIDATION_ERROR");
+    }
+
+    const { steamUrl, groupId } = rawBody as {
+      steamUrl?: unknown;
+      groupId?: unknown;
+    };
 
     if (!steamUrl || typeof steamUrl !== "string" || steamUrl.length > 500) {
       return apiError("Link da Steam é obrigatório.", "VALIDATION_ERROR");
@@ -58,43 +67,58 @@ export async function POST(request: Request) {
       );
     }
 
-    // Busca dados na Steam API
+    // Busca dados na Steam API (fora da transação: não segurar conexão do banco
+    // durante uma chamada de rede).
     const gameData = await fetchSteamGameData(appId);
 
-    // Cria o jogo no banco
-    const game = await prisma.game.create({
-      data: {
-        groupId,
-        addedById: userId,
-        steamAppId: gameData.steamAppId,
-        title: gameData.title,
-        imageUrl: gameData.imageUrl,
-        releaseDate: gameData.releaseDate,
-        isReleased: gameData.isReleased,
-        originalPrice: gameData.originalPrice,
-        currentPrice: gameData.currentPrice,
-        discountPercent: gameData.discountPercent,
-        status: "BACKLOG",
-        position: 0,
-        reviewScore: gameData.reviewScore,
-        reviewSummary: gameData.reviewSummary,
-        currentPlayers: gameData.currentPlayers,
-        peak24h: gameData.peak24h,
-      },
-      include: {
-        addedBy: {
-          select: { id: true, name: true, avatarUrl: true },
+    // Cria o jogo no banco já no fim da coluna BACKLOG.
+    // O lock na linha do grupo evita que duas adições concorrentes calculem o
+    // mesmo `max(position) + 1`.
+    const game = await prisma.$transaction(async (tx) => {
+      await lockGroup(tx, groupId);
+      const position = await getNextPosition(tx, groupId, "BACKLOG");
+
+      return tx.game.create({
+        data: {
+          groupId,
+          addedById: currentUserId,
+          steamAppId: gameData.steamAppId,
+          title: gameData.title,
+          imageUrl: gameData.imageUrl,
+          releaseDate: gameData.releaseDate,
+          isReleased: gameData.isReleased,
+          originalPrice: gameData.originalPrice,
+          currentPrice: gameData.currentPrice,
+          discountPercent: gameData.discountPercent,
+          status: "BACKLOG",
+          position,
+          reviewScore: gameData.reviewScore,
+          reviewSummary: gameData.reviewSummary,
+          currentPlayers: gameData.currentPlayers,
+          peak24h: gameData.peak24h,
         },
-      },
+        include: {
+          addedBy: {
+            select: { id: true, name: true, avatarUrl: true },
+          },
+        },
+      });
     });
 
     return apiSuccess({ game }, 201);
-  } catch (error: any) {
-    if (error.message?.includes("Steam")) {
-      return apiError(error.message, "UPSTREAM_ERROR");
+  } catch (error) {
+    // Corrida entre duas requisições com o mesmo appId: o pré-check passou nas
+    // duas, mas a unique constraint barra a segunda.
+    if (hasPrismaErrorCode(error, "P2002")) {
+      return apiError("Este jogo já foi adicionado ao grupo.", "CONFLICT");
     }
-    if (error.message?.includes("Limite de consultas")) {
-      return apiError(error.message, "RATE_LIMITED");
+    if (error instanceof Error) {
+      if (error.message.includes("Steam")) {
+        return apiError(error.message, "UPSTREAM_ERROR");
+      }
+      if (error.message.includes("Limite de consultas")) {
+        return apiError(error.message, "RATE_LIMITED");
+      }
     }
     return handleApiError(error, "api/games POST", userId);
   }

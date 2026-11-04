@@ -26,8 +26,10 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 
 # Instala TODAS as dependências (incluindo devDependencies)
-# O Next.js precisa de TypeScript, Tailwind, PostCSS, etc. para compilar
-RUN npm ci
+# O Next.js precisa de TypeScript, Tailwind, PostCSS, etc. para compilar.
+# `--ignore-scripts` evita que o postinstall (`prisma generate`) rode antes de
+# o schema ser copiado — o generate acontece no builder, abaixo.
+RUN npm ci --ignore-scripts
 
 # ─── Stage 2: Build ──────────────────────────────────────────────────────
 FROM node:22-alpine AS builder
@@ -43,11 +45,8 @@ COPY . .
 # Flag para habilitar standalone output no next.config.ts
 ENV DOCKER_BUILD=true
 
-# Gera o Prisma Client (precisa do schema presente em prisma/schema.prisma)
-# O postinstall no stage deps falhou porque o schema não estava disponível
-RUN npx prisma generate
-
 # Build do Next.js
+# O script `build` gera o Prisma Client antes de compilar.
 RUN npm run build
 
 # ─── Stage 3: Runner (Produção) ──────────────────────────────────────────

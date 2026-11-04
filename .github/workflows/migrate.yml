@@ -1,0 +1,54 @@
+name: Migrate database
+
+# Release step explícito de migrations.
+# O build da Vercel NÃO executa migrations (ver package.json / docs/10).
+#
+# Secrets necessárias (Settings → Secrets → Actions):
+#   DATABASE_URL — conexão de runtime (pooler)
+#   DIRECT_URL   — conexão direta, porta 5432 (obrigatória para migrations)
+#
+# Também pode ser disparado manualmente pelo botão "Run workflow".
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "prisma/**"
+
+# Nunca rodar duas migrations ao mesmo tempo.
+concurrency:
+  group: db-migrate
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    name: prisma migrate deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      DIRECT_URL: ${{ secrets.DIRECT_URL }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate schema
+        run: npx prisma validate
+
+      - name: Apply migrations
+        run: npm run db:migrate
+
+      - name: Migration status
+        run: npx prisma migrate status

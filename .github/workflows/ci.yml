@@ -1,0 +1,53 @@
+name: CI
+
+# Gate de qualidade em push na main e em pull requests.
+# Typecheck, testes e build são bloqueantes; lint está em modo advisory (ver step).
+# O build roda com DATABASE_URL fictícia; nenhuma conexão real é feita.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint, types, tests e build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/gamenexus
+      DIRECT_URL: postgresql://ci:ci@127.0.0.1:5432/gamenexus
+      AUTH_SECRET: ci-placeholder-secret-not-used-at-runtime
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Dívida pré-existente: 28 erros (27 no-explicit-any + 1 set-state-in-effect).
+      # Report-only até o Lote 0.1. Remover `continue-on-error` ao zerar a dívida.
+      - name: Lint (advisory)
+        continue-on-error: true
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm run test
+
+      - name: Build
+        run: npm run build

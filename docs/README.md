@@ -16,7 +16,11 @@ docs/
 ├── 04-prisma-audit.md               ← Auditoria de configuração Prisma
 ├── 05-env-variables.md              ← Auditoria de variáveis de ambiente
 ├── 06-deploy-oracle.md              ← Plano de deploy Oracle Cloud
-└── 07-testing-checklist.md          ← Checklist de testes manuais
+├── 07-testing-checklist.md          ← Checklist de testes manuais
+├── 08-prisma-supabase-audit.md      ← Auditoria Prisma + Supabase
+├── 09-problems-audit.md             ← Catálogo de problemas encontrados
+├── 10-vercel-release.md             ← Build, env vars e migrations na Vercel
+└── 11-position-invariant.md         ← Invariante de posição do Kanban (Lote 1)
 ```
 
 ---
@@ -32,6 +36,10 @@ docs/
 | 05 | Variáveis de Ambiente | ✅ .env.example criado | 🟢 Pronto |
 | 06 | Deploy Oracle | ✅ Plano completo | 🟡 Média |
 | 07 | Testes | ✅ Checklist completo | 🟢 Pronto |
+| 08 | Prisma + Supabase | ✅ Configurado | 🟢 Pronto |
+| 09 | Problemas encontrados | 🔴 6 críticos / 11 altos | 🔴 Alta |
+| 10 | Release Vercel | ✅ Lote 0 aplicado | 🔴 Alta |
+| 11 | Invariante de posição | ✅ Lote 1 implementado (migration pendente de release) | 🔴 Alta |
 
 ---
 

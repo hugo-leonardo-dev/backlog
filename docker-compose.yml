@@ -198,6 +198,9 @@ services:
     container_name: gamenexus-migrate
     environment:
       - DATABASE_URL=${DATABASE_URL}
+      # Supabase exige conexão direta (porta 5432) para migrations.
+      # Se não definida, prisma.config.ts usa DATABASE_URL como fallback.
+      - DIRECT_URL=${DIRECT_URL:-}
       - NODE_ENV=production
     depends_on:
       postgres:
