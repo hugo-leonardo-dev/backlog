@@ -112,6 +112,8 @@ model Game {
   updatedAt DateTime @updatedAt
 
   @@unique([groupId, steamAppId])
+  // Consulta do Kanban: uma coluna ordenada por posição.
+  @@index([groupId, status, position])
 }
 
 // ─── NextAuth (Auth.js) ────────────────────────────────────────────────────
