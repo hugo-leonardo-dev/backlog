@@ -103,7 +103,7 @@ move/delete.
 Ordem recomendada, em **dois pushes**:
 
 1. **Push 1 — código:** `src/**`, testes e docs. A Vercel publica o app novo,
-   que já grava `max(position)+1`.
+   que já reindexa a coluna `BACKLOG` a partir do topo.
 2. **Push 2 — banco:** `prisma/schema.prisma` + `prisma/migrations/**`. Só então
    o `migrate.yml` roda o backfill, com o app novo já no ar.
 

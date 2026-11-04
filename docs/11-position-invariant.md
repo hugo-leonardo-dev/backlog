@@ -29,7 +29,7 @@ desempate estável — não define ordem de negócio.
 
 | Operação | Arquivo | Comportamento |
 |---|---|---|
-| Inserir jogo | `src/app/api/games/route.ts` | `max(position)+1` na coluna `BACKLOG`, dentro de transação |
+| Inserir jogo | `src/app/api/games/route.ts` | Índice `0` da coluna `BACKLOG` (topo de "Quero Jogar"); a coluna é reindexada na mesma transação |
 | Mover jogo | `src/app/api/games/[gameId]/move/route.ts` | Reindexa origem e destino na mesma transação |
 | Remover jogo | `src/app/api/games/[gameId]/route.ts` | Reindexa a coluna afetada |
 
@@ -38,6 +38,11 @@ Todas as três operações:
 1. adquirem `SELECT ... FOR UPDATE` na linha de `Group`;
 2. leem a coluna na ordem canônica `(position, id)`;
 3. reescrevem as posições via `UPDATE ... FROM (VALUES ...)`.
+
+A inserção é o único caso em que o índice não vem do cliente: o jogo novo entra
+em `position = 0` e os demais deslocam para `1..n`. Isso é feito com
+`getColumnIds` + `insertAt(ids, newId, 0)` + `applyPositions`, nunca gravando
+`position: 0` isolado — o que duplicaria posições (bug C1).
 
 O lock é **por grupo**, não por coluna. Moves são raros e o grupo é a menor
 unidade consistente: isso elimina corridas entre inserir, mover e remover sem
@@ -129,7 +134,7 @@ node --env-file=.env.local scripts/check-game-positions.mjs --strict
 Critério de aceite após aplicar a migration:
 
 1. todas as colunas com `min=0`, `max=n-1`, `distinct=n`;
-2. adicionar 3 jogos → posições `0, 1, 2`;
+2. adicionar 3 jogos → posições `0, 1, 2`, com o mais recente em `0`;
 3. mover topo → meio → fim → outra coluna;
 4. remover um jogo do meio → sem lacunas;
 5. recarregar a página → ordem inalterada.

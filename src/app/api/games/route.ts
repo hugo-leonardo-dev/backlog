@@ -3,7 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { extractSteamAppId, fetchSteamGameData } from "@/lib/steam";
 import { requireAuth, requireMembership, apiError, apiSuccess, handleApiError, hasPrismaErrorCode } from "@/lib/api-utils";
 import { checkRateLimit, getRateLimitKey } from "@/lib/rate-limit";
-import { getNextPosition, lockGroup } from "@/lib/position-repository";
+import { applyPositions, getColumnIds, lockGroup } from "@/lib/position-repository";
+import { insertAt } from "@/lib/positions";
 
 export async function POST(request: Request) {
   let userId: string | undefined;
@@ -71,14 +72,17 @@ export async function POST(request: Request) {
     // durante uma chamada de rede).
     const gameData = await fetchSteamGameData(appId);
 
-    // Cria o jogo no banco já no fim da coluna BACKLOG.
-    // O lock na linha do grupo evita que duas adições concorrentes calculem o
-    // mesmo `max(position) + 1`.
+    // Cria o jogo no banco no TOPO da coluna BACKLOG ("Quero Jogar"): o último
+    // jogo adicionado é o primeiro da lista. Como `position` precisa continuar
+    // contígua (0..n-1), inserimos o novo id no índice 0 e reindexamos a coluna
+    // inteira — apenas gravar `position: 0` duplicaria posições.
+    // O lock na linha do grupo evita que duas adições concorrentes disputem o
+    // mesmo topo.
     const game = await prisma.$transaction(async (tx) => {
       await lockGroup(tx, groupId);
-      const position = await getNextPosition(tx, groupId, "BACKLOG");
+      const existingIds = await getColumnIds(tx, groupId, "BACKLOG");
 
-      return tx.game.create({
+      const created = await tx.game.create({
         data: {
           groupId,
           addedById: currentUserId,
@@ -91,7 +95,7 @@ export async function POST(request: Request) {
           currentPrice: gameData.currentPrice,
           discountPercent: gameData.discountPercent,
           status: "BACKLOG",
-          position,
+          position: 0,
           reviewScore: gameData.reviewScore,
           reviewSummary: gameData.reviewSummary,
           currentPlayers: gameData.currentPlayers,
@@ -103,6 +107,10 @@ export async function POST(request: Request) {
           },
         },
       });
+
+      await applyPositions(tx, insertAt(existingIds, created.id, 0));
+
+      return created;
     });
 
     return apiSuccess({ game }, 201);

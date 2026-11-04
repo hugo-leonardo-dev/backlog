@@ -63,17 +63,3 @@ export async function applyPositions(
     WHERE game.id = ordering.id
   `;
 }
-
-/** Próxima posição livre no fim de uma coluna (0 quando vazia). */
-export async function getNextPosition(
-  tx: Tx,
-  groupId: string,
-  status: string
-): Promise<number> {
-  const aggregate = await tx.game.aggregate({
-    where: { groupId, status },
-    _max: { position: true },
-  });
-
-  return (aggregate._max.position ?? -1) + 1;
-}
