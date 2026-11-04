@@ -1,12 +1,17 @@
 import { prisma } from "./prisma";
 import { fetchCurrentPlayers } from "./steam";
 
-interface PriceResult {
+export interface PriceResult {
   steamAppId: string;
   currentPrice: number | null;
   originalPrice: number | null;
   discountPercent: number;
+  /** Jogo free-to-play: preço zero por natureza, não é promoção. */
+  isFree: boolean;
 }
+
+/** Quantidade de appIds consultados em paralelo por lote. */
+export const PRICE_FETCH_BATCH_SIZE = 10;
 
 // ─── Utilitários ──────────────────────────────────────────────────────
 
@@ -24,7 +29,13 @@ function extractPriceFromResponse(
   const info = game.data;
 
   if (info.is_free) {
-    return { steamAppId: appId, currentPrice: 0, originalPrice: 0, discountPercent: 0 };
+    return {
+      steamAppId: appId,
+      currentPrice: 0,
+      originalPrice: 0,
+      discountPercent: 0,
+      isFree: true,
+    };
   }
 
   if (info.price_overview) {
@@ -33,6 +44,7 @@ function extractPriceFromResponse(
       currentPrice: info.price_overview.final,
       originalPrice: info.price_overview.initial,
       discountPercent: info.price_overview.discount_percent,
+      isFree: false,
     };
   }
 
@@ -85,6 +97,43 @@ async function fetchPricesParallel(batch: string[]): Promise<Map<string, PriceRe
   }
 
   return map;
+}
+
+// ─── Consulta somente leitura (sem gravar no banco) ──────────────────
+
+/**
+ * Consulta os preços atuais de vários appIds, SEM persistir nada.
+ *
+ * Reutiliza exatamente o mesmo caminho de leitura da atualização de preços
+ * (`fetchPricesParallel` → `appdetails?cc=br`), apenas sem `persistPrice`.
+ * Usado pela verificação de promoções do Kanban.
+ *
+ * Resultado: `Map` com `null` para appIds não encontrados/indisponíveis —
+ * nunca um preço inventado.
+ */
+export async function fetchGamePrices(
+  appIds: readonly string[]
+): Promise<Map<string, PriceResult | null>> {
+  const uniqueAppIds = [
+    ...new Set(appIds.filter((appId) => /^\d{1,10}$/.test(appId))),
+  ];
+  const prices = new Map<string, PriceResult | null>();
+
+  for (let i = 0; i < uniqueAppIds.length; i += PRICE_FETCH_BATCH_SIZE) {
+    const batch = uniqueAppIds.slice(i, i + PRICE_FETCH_BATCH_SIZE);
+    const results = await fetchPricesParallel(batch);
+
+    for (const [appId, price] of results) {
+      prices.set(appId, price);
+    }
+
+    // Mesmo respiro entre lotes da atualização de preços.
+    if (i + PRICE_FETCH_BATCH_SIZE < uniqueAppIds.length) {
+      await delay(500);
+    }
+  }
+
+  return prices;
 }
 
 // ─── Persistência no banco ──────────────────────────────────────────
@@ -172,10 +221,10 @@ export async function updateAllGamePrices(maxGames = 12, skipGames = 0): Promise
     };
   }
 
-  const BATCH_SIZE = 10;
   // NOTA: Steam rejeita lotes (appids=a,b,c) da Vercel com HTTP 400.
   // Por isso usamos fetchPricesParallel que busca cada appId
   // individualmente, mas em paralelo (Promise.all).
+  const BATCH_SIZE = PRICE_FETCH_BATCH_SIZE;
   for (let i = 0; i < appIds.length; i += BATCH_SIZE) {
     const batch = appIds.slice(i, i + BATCH_SIZE);
 

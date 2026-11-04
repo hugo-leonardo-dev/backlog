@@ -8,6 +8,7 @@ import { AddGameForm } from "@/components/group/AddGameForm";
 import { CopyInviteButton } from "./CopyInviteButton";
 import { ManageGroupButton } from "@/components/group/ManageGroupButton";
 import { ExportLibraryButton } from "@/components/game/ExportLibraryButton";
+import { PromotionCheckButton } from "@/components/game/PromotionCheckButton";
 
 import type { Metadata } from "next";
 
@@ -153,6 +154,7 @@ export default async function GroupPage({ params, searchParams }: GroupPageProps
 
           <div className="flex items-center gap-2">
             <CopyInviteButton inviteCode={group.inviteCode} />
+            <PromotionCheckButton groupId={groupId} games={group.games} />
             <ExportLibraryButton games={group.games} />
             <ManageGroupButton
               groupId={groupId}
